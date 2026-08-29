@@ -39,5 +39,15 @@
     "TimeoutMs": 30000,
     "WindowTitleRegex": "Elite Intel",
     "ProcessNameRegex": "Elite Intel"
+  },
+  {
+    "Name": "MicrophoneSwap",
+    "Path": "%WINDIR%\\System32\\wscript.exe",
+    "Args": "launch_ps_hidden.js Toggle-MicrophoneSwap.ps1 -ConfigPath microphone-swap-config.json",
+    "RunAsAdmin": false,
+    "RedirectOutput": true,
+    "StartAction": "None",
+    "WaitMs": 2000,
+    "TimeoutMs": 5000
   }
 ]
