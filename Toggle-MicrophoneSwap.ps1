@@ -4,6 +4,8 @@
 param(
     [Parameter()][string]$PrimaryMicId,
     [Parameter()][string]$SecondaryMicId,
+    [Parameter()][string]$PrimaryMicName,
+    [Parameter()][string]$SecondaryMicName,
     [Parameter()][string]$Hotkey = 'Ctrl+Alt+M',
     [Parameter()][switch]$SelectMicDevices,
     [Parameter()][string]$ConfigPath,
@@ -22,6 +24,8 @@ function Import-JsonConfiguration {
         return [ordered]@{
             PrimaryMicId = $null
             SecondaryMicId = $null
+            PrimaryMicName = $null
+            SecondaryMicName = $null
             Hotkey = 'Ctrl+Alt+M'
         }
     }
@@ -38,14 +42,26 @@ function Import-JsonConfiguration {
             return [ordered]@{
                 PrimaryMicId = $null
                 SecondaryMicId = $null
+                PrimaryMicName = $null
+                SecondaryMicName = $null
                 Hotkey = 'Ctrl+Alt+M'
             }
         }
 
+        $getValue = {
+            param($Object, $Name)
+            $property = $Object.PSObject.Properties[$Name]
+            if ($null -eq $property) { return $null }
+            return [string]$property.Value
+        }
+
+        $hotkeyValue = & $getValue $config 'Hotkey'
         return [ordered]@{
-            PrimaryMicId = [string]$config.PrimaryMicId
-            SecondaryMicId = [string]$config.SecondaryMicId
-            Hotkey = if ([string]::IsNullOrWhiteSpace([string]$config.Hotkey)) { 'Ctrl+Alt+M' } else { [string]$config.Hotkey }
+            PrimaryMicId = & $getValue $config 'PrimaryMicId'
+            SecondaryMicId = & $getValue $config 'SecondaryMicId'
+            PrimaryMicName = & $getValue $config 'PrimaryMicName'
+            SecondaryMicName = & $getValue $config 'SecondaryMicName'
+            Hotkey = if ([string]::IsNullOrWhiteSpace($hotkeyValue)) { 'Ctrl+Alt+M' } else { $hotkeyValue }
         }
     }
     catch {
@@ -144,7 +160,9 @@ function Select-MicrophonePair {
 
     return [pscustomobject]@{
         PrimaryMicId = $primary.Id
+        PrimaryMicName = $primary.Name
         SecondaryMicId = $secondary.Id
+        SecondaryMicName = $secondary.Name
     }
 }
 
@@ -341,10 +359,42 @@ function Test-ValidHotkey {
     }
 }
 
+function Resolve-MicrophoneId {
+    param(
+        [Parameter()][string]$DeviceId,
+        [Parameter()][string]$DeviceName,
+        [Parameter(Mandatory = $true)][string]$Role,
+        [Parameter(Mandatory = $true)][System.Collections.IEnumerable]$DeviceList
+    )
+
+    $devices = @($DeviceList)
+
+    # Friendly names survive endpoint re-enumeration, so prefer them when present.
+    if (-not [string]::IsNullOrWhiteSpace($DeviceName)) {
+        $match = @($devices | Where-Object { $_.Name -eq $DeviceName })
+        if ($match.Count -eq 0) {
+            $available = ($devices | ForEach-Object { $_.Name }) -join ', '
+            throw "No microphone found matching the $Role name '$DeviceName'. Available microphones: $available"
+        }
+        return [string]$match[0].Id
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($DeviceId)) {
+        if (@($devices | Where-Object { $_.Id -eq $DeviceId }).Count -gt 0) {
+            return $DeviceId
+        }
+        throw "The $Role microphone ID '$DeviceId' was not found. Endpoint IDs change when devices are re-enumerated; configure PrimaryMicName/SecondaryMicName in the config file instead, or re-run with -SelectMicDevices."
+    }
+
+    return $null
+}
+
 function Resolve-EffectiveConfiguration {
     param(
         [Parameter()][string]$PrimaryMicId,
         [Parameter()][string]$SecondaryMicId,
+        [Parameter()][string]$PrimaryMicName,
+        [Parameter()][string]$SecondaryMicName,
         [Parameter()][string]$Hotkey,
         [Parameter()][switch]$SelectMicDevices,
         [Parameter()][string]$ConfigPath
@@ -354,9 +404,19 @@ function Resolve-EffectiveConfiguration {
 
     if (-not [string]::IsNullOrWhiteSpace($PrimaryMicId)) {
         $config.PrimaryMicId = $PrimaryMicId
+        $config.PrimaryMicName = $null
     }
     if (-not [string]::IsNullOrWhiteSpace($SecondaryMicId)) {
         $config.SecondaryMicId = $SecondaryMicId
+        $config.SecondaryMicName = $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PrimaryMicName)) {
+        $config.PrimaryMicName = $PrimaryMicName
+        $config.PrimaryMicId = $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SecondaryMicName)) {
+        $config.SecondaryMicName = $SecondaryMicName
+        $config.SecondaryMicId = $null
     }
     if (-not [string]::IsNullOrWhiteSpace($Hotkey)) {
         $config.Hotkey = $Hotkey
@@ -366,11 +426,15 @@ function Resolve-EffectiveConfiguration {
         $devices = Get-AvailableInputDevices
         $selected = Select-MicrophonePair -DeviceList $devices
         $config.PrimaryMicId = $selected.PrimaryMicId
+        $config.PrimaryMicName = $selected.PrimaryMicName
         $config.SecondaryMicId = $selected.SecondaryMicId
+        $config.SecondaryMicName = $selected.SecondaryMicName
     }
 
-    if ([string]::IsNullOrWhiteSpace($config.PrimaryMicId) -or [string]::IsNullOrWhiteSpace($config.SecondaryMicId)) {
-        throw 'Both PrimaryMicId and SecondaryMicId must be supplied explicitly, via config, or via interactive selection.'
+    $hasPrimary = -not ([string]::IsNullOrWhiteSpace($config.PrimaryMicId) -and [string]::IsNullOrWhiteSpace($config.PrimaryMicName))
+    $hasSecondary = -not ([string]::IsNullOrWhiteSpace($config.SecondaryMicId) -and [string]::IsNullOrWhiteSpace($config.SecondaryMicName))
+    if (-not $hasPrimary -or -not $hasSecondary) {
+        throw 'Both primary and secondary microphones must be supplied (by friendly name or ID) explicitly, via config, or via interactive selection.'
     }
 
     if ([string]::IsNullOrWhiteSpace($config.Hotkey)) {
@@ -379,9 +443,19 @@ function Resolve-EffectiveConfiguration {
 
     Test-ValidHotkey -Hotkey $config.Hotkey
 
+    $devices = Get-AvailableInputDevices
+    $resolvedPrimaryId = Resolve-MicrophoneId -DeviceId $config.PrimaryMicId -DeviceName $config.PrimaryMicName -Role 'primary' -DeviceList $devices
+    $resolvedSecondaryId = Resolve-MicrophoneId -DeviceId $config.SecondaryMicId -DeviceName $config.SecondaryMicName -Role 'secondary' -DeviceList $devices
+
+    if ($resolvedPrimaryId -eq $resolvedSecondaryId) {
+        throw 'Primary and secondary microphones must be different devices.'
+    }
+
     return [pscustomobject]@{
-        PrimaryMicId = [string]$config.PrimaryMicId
-        SecondaryMicId = [string]$config.SecondaryMicId
+        PrimaryMicId = $resolvedPrimaryId
+        SecondaryMicId = $resolvedSecondaryId
+        PrimaryMicName = [string]$config.PrimaryMicName
+        SecondaryMicName = [string]$config.SecondaryMicName
         Hotkey = [string]$config.Hotkey
     }
 }
@@ -390,7 +464,9 @@ function Start-MicSwapMonitor {
     param(
         [Parameter(Mandatory = $true)][string]$PrimaryMicId,
         [Parameter(Mandatory = $true)][string]$SecondaryMicId,
-        [Parameter(Mandatory = $true)][string]$Hotkey
+        [Parameter(Mandatory = $true)][string]$Hotkey,
+        [Parameter()][string]$PrimaryMicName,
+        [Parameter()][string]$SecondaryMicName
     )
 
     Add-CoreAudioInterop
@@ -408,7 +484,9 @@ function Start-MicSwapMonitor {
     }
 
     $script:CurrentState = 'PrimaryActive'
-    Write-Host ("Listening for hotkey '{0}' to swap between mic IDs '{1}' and '{2}'. Press {3} to exit." -f $Hotkey, $PrimaryMicId, $SecondaryMicId, $exitHotkey) -ForegroundColor Cyan
+    $primaryLabel = if ([string]::IsNullOrWhiteSpace($PrimaryMicName)) { $PrimaryMicId } else { $PrimaryMicName }
+    $secondaryLabel = if ([string]::IsNullOrWhiteSpace($SecondaryMicName)) { $SecondaryMicId } else { $SecondaryMicName }
+    Write-Host ("Listening for hotkey '{0}' to swap between '{1}' and '{2}'. Press {3} to exit." -f $Hotkey, $primaryLabel, $secondaryLabel, $exitHotkey) -ForegroundColor Cyan
 
     try {
         Set-MicrophoneMuteState -DeviceId $PrimaryMicId -Muted $false
@@ -445,14 +523,16 @@ function Start-MicSwapMonitor {
     }
 }
 
-$effectiveConfig = Resolve-EffectiveConfiguration -PrimaryMicId $PrimaryMicId -SecondaryMicId $SecondaryMicId -Hotkey $Hotkey -SelectMicDevices:$SelectMicDevices -ConfigPath $ConfigPath
+$effectiveConfig = Resolve-EffectiveConfiguration -PrimaryMicId $PrimaryMicId -SecondaryMicId $SecondaryMicId -PrimaryMicName $PrimaryMicName -SecondaryMicName $SecondaryMicName -Hotkey $Hotkey -SelectMicDevices:$SelectMicDevices -ConfigPath $ConfigPath
 
 if (-not [string]::IsNullOrWhiteSpace($SaveConfigPath)) {
     Export-JsonConfiguration -Configuration ([ordered]@{
+        PrimaryMicName = $effectiveConfig.PrimaryMicName
+        SecondaryMicName = $effectiveConfig.SecondaryMicName
         PrimaryMicId = $effectiveConfig.PrimaryMicId
         SecondaryMicId = $effectiveConfig.SecondaryMicId
         Hotkey = $effectiveConfig.Hotkey
     }) -Path $SaveConfigPath
 }
 
-Start-MicSwapMonitor -PrimaryMicId $effectiveConfig.PrimaryMicId -SecondaryMicId $effectiveConfig.SecondaryMicId -Hotkey $effectiveConfig.Hotkey
+Start-MicSwapMonitor -PrimaryMicId $effectiveConfig.PrimaryMicId -SecondaryMicId $effectiveConfig.SecondaryMicId -Hotkey $effectiveConfig.Hotkey -PrimaryMicName $effectiveConfig.PrimaryMicName -SecondaryMicName $effectiveConfig.SecondaryMicName
