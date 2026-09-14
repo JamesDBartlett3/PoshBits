@@ -44,6 +44,7 @@
     "Name": "MicrophoneSwap",
     "Path": "%WINDIR%\\System32\\wscript.exe",
     "Args": "launch_ps_hidden.js Toggle-MicrophoneSwap.ps1 -ConfigPath microphone-swap-config.json",
+    "WorkingDir": "%USERPROFILE%\\GitHub\\PoshBits",
     "RunAsAdmin": false,
     "RedirectOutput": true,
     "StartAction": "None",

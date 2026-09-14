@@ -119,7 +119,8 @@ function Start-ProcessWithRedirect {
     param(
         [Parameter(Mandatory)] [string]$FilePath,
         [string]$Arguments,
-        [ValidateSet('Normal','Minimized','Hidden')] [string]$WindowStyle = 'Hidden'
+        [ValidateSet('Normal','Minimized','Hidden')] [string]$WindowStyle = 'Hidden',
+        [string]$WorkingDirectory
     )
     # Use .NET Process class with CreateNoWindow for true console suppression
     # Default to Hidden to prevent window flash before minimize/hide actions
@@ -128,6 +129,7 @@ function Start-ProcessWithRedirect {
     $psi.Arguments = $Arguments
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
     
     switch ($WindowStyle) {
         'Normal' { $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal }
@@ -153,7 +155,8 @@ function Start-ElevatedHelper {
     param(
         [Parameter(Mandatory)] [string]$ExePath,
         [Parameter(Mandatory=$false)] [string]$Arguments = '',
-        [Parameter(Mandatory)][ValidateSet('Normal','Minimized','Hidden')] [string]$StartStyle = 'Normal'
+        [Parameter(Mandatory)][ValidateSet('Normal','Minimized','Hidden')] [string]$StartStyle = 'Normal',
+        [string]$WorkingDirectory
     )
 
     # Record existing processes for this exe name so we can detect newly spawned child
@@ -187,6 +190,7 @@ try {
     if (`$ARGS) { `$psi.Arguments = `$ARGS }
     `$psi.UseShellExecute = `$false
     `$psi.CreateNoWindow = `$true
+    if ('$WorkingDirectory') { `$psi.WorkingDirectory = '$($WorkingDirectory -replace "'","''")' }
     
     switch (`$STARTSTYLE) {
         'Minimized' { `$psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized }
@@ -511,6 +515,7 @@ function Start-AppsToTray {
         $redirectOutput = if ($null -ne $app.RedirectOutput) { [bool]$app.RedirectOutput } else { $true }
         $windowTitleRegex = $app.WindowTitleRegex
         $processNameRegex = $app.ProcessNameRegex
+        $workingDir = if ($app.WorkingDir) { [Environment]::ExpandEnvironmentVariables($app.WorkingDir) } else { $null }
 
         Write-Log "Processing app: Name=$name, Path=$path, StartAction=$startAction"
 
@@ -527,6 +532,7 @@ function Start-AppsToTray {
             RedirectOutput = $redirectOutput
             WindowTitleRegex = $windowTitleRegex
             ProcessNameRegex = $processNameRegex
+            WorkingDir = $workingDir
         }
 
         Write-Verbose "Starting '$($appObj.Name)' -> $($appObj.Path) $($appObj.Args)"
@@ -536,6 +542,7 @@ function Start-AppsToTray {
 
         try {
             $startParams = @{ FilePath = $appObj.Path; ArgumentList = $appObj.Args; PassThru = $true }
+            if ($appObj.WorkingDir) { $startParams.WorkingDirectory = $appObj.WorkingDir }
             # Allow per-app StartStyle to request starting the process minimized/hidden
             switch ($appObj.StartStyle) {
                 'MinimizedProcess' { $startParams.WindowStyle = 'Minimized' }
@@ -549,7 +556,7 @@ function Start-AppsToTray {
                 if ($appObj.RedirectOutput) {
                                     if (Get-Command Write-Log -ErrorAction SilentlyContinue) { Write-Log "Starting elevated helper for $($appObj.Name) to capture stdout/stderr to files." } else { Write-Verbose "Starting elevated helper for $($appObj.Name) to capture stdout/stderr to files." }
                     try {
-                        $helperInfo = Start-ElevatedHelper -ExePath $appObj.Path -Arguments $appObj.Args -StartStyle ($appObj.StartStyle -eq 'MinimizedProcess' ? 'Minimized' : ($appObj.StartStyle -eq 'HiddenProcess' ? 'Hidden' : 'Normal'))
+                        $helperInfo = Start-ElevatedHelper -ExePath $appObj.Path -Arguments $appObj.Args -StartStyle ($appObj.StartStyle -eq 'MinimizedProcess' ? 'Minimized' : ($appObj.StartStyle -eq 'HiddenProcess' ? 'Hidden' : 'Normal')) -WorkingDirectory $appObj.WorkingDir
                         if ($helperInfo.ChildPid) {
                             if (Get-Command Write-Log -ErrorAction SilentlyContinue) { Write-Log "Elevated child process started PID=$($helperInfo.ChildPid); stdout=$($helperInfo.StdOutFile); stderr=$($helperInfo.StdErrFile)" } else { Write-Verbose "Elevated child process started PID=$($helperInfo.ChildPid)" }
                             # Set $proc to a Process object so the rest of the flow can use it where possible
@@ -591,7 +598,9 @@ function Start-AppsToTray {
                     Write-Log "Starting $($appObj.Name) elevated via Shell (UAC will prompt). RedirectOutput disabled for this launch."
                     try {
                         # When running elevated without redirect, we can't suppress output but we try to minimize console visibility
-                        $p = Start-Process -FilePath $appObj.Path -ArgumentList $appObj.Args -Verb RunAs -PassThru -WindowStyle Hidden -ErrorAction Stop
+                        $elevatedParams = @{ FilePath = $appObj.Path; ArgumentList = $appObj.Args; Verb = 'RunAs'; PassThru = $true; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
+                        if ($appObj.WorkingDir) { $elevatedParams.WorkingDirectory = $appObj.WorkingDir }
+                        $p = Start-Process @elevatedParams
                         if ($p) {
                             $processId = $p.Id
                             Write-Log "Elevated process started PID=$processId"
@@ -620,7 +629,7 @@ function Start-AppsToTray {
             } else {
                 if ($redirectOutput) {
                     try {
-                        $proc = Start-ProcessWithRedirect -FilePath $appObj.Path -Arguments $appObj.Args -WindowStyle ($appObj.StartStyle -eq 'MinimizedProcess' ? 'Minimized' : 'Normal')
+                        $proc = Start-ProcessWithRedirect -FilePath $appObj.Path -Arguments $appObj.Args -WindowStyle ($appObj.StartStyle -eq 'MinimizedProcess' ? 'Minimized' : 'Normal') -WorkingDirectory $appObj.WorkingDir
                         Write-Log "Started process PID=$($proc.Id) (with redirected output)"
                     } catch {
                         Write-Warning "Failed to start with redirected output: $_. Falling back to Start-Process."
