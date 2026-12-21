@@ -8,7 +8,7 @@ function Set-WindowState {
 		'SHOWMINNOACTIVE', 'SHOWNA', 'SHOWNOACTIVATE', 'SHOWNORMAL')]
 		$State = 'SHOW',
 		[Parameter()]
-		$MainWindowHandle = (Get-Process -id $pid).MainWindowHandle
+		[IntPtr]$MainWindowHandle = (Get-Process -id $pid).MainWindowHandle
 	)
 
 	$WindowStates = @{
@@ -36,25 +36,80 @@ function Set-WindowState {
 
 }
 
-# Launch Tabby
-Start-Process Tabby
+function Find-TabbyExecutable {
+	$candidates = [System.Collections.Generic.List[string]]::new()
 
-# Declare an integer variable to hold the handle of Tabby's main window
-[int32]$tabbyMainWindowHandle = 0
+	# Prefer the executable for an already-running Tabby instance.
+	foreach ($process in Get-Process Tabby -ErrorAction SilentlyContinue) {
+		if ($process.Path) {
+			$candidates.Add($process.Path)
+		}
+	}
+
+	# Resolve Scoop, winget, PATH aliases, and App Execution Aliases through command lookup.
+	foreach ($command in Get-Command Tabby,Tabby.exe -All -ErrorAction SilentlyContinue) {
+		$path = if ($command.Path) { $command.Path } elseif ($command.Source) { $command.Source }
+		if ($path) {
+			$candidates.Add($path)
+		}
+	}
+
+	# Common Scoop locations.
+	$scoopRoots = @($env:SCOOP, "$env:USERPROFILE\scoop") | Where-Object { $_ } | Select-Object -Unique
+	foreach ($scoopRoot in $scoopRoots) {
+		$scoopApps = Join-Path $scoopRoot 'apps'
+		if (Test-Path -LiteralPath $scoopApps) {
+			foreach ($app in Get-ChildItem -LiteralPath $scoopApps -Directory -Filter 'tabby*' -ErrorAction SilentlyContinue) {
+				$candidates.Add((Join-Path $app.FullName 'current\Tabby.exe'))
+			}
+		}
+	}
+
+	# Winget's common per-user install location.
+	$candidates.Add("$env:LOCALAPPDATA\Programs\Tabby\Tabby.exe")
+	$candidates.Add("$env:LOCALAPPDATA\Microsoft\WindowsApps\Tabby.exe")
+	$candidates.Add("$env:LOCALAPPDATA\Microsoft\WinGet\Links\Tabby.exe")
+
+	# Winget package directories, when Tabby is installed as a portable/package asset.
+	$wingetRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+	if (Test-Path -LiteralPath $wingetRoot) {
+		foreach ($file in Get-ChildItem -LiteralPath $wingetRoot -Filter 'Tabby.exe' -File -Recurse -ErrorAction SilentlyContinue) {
+			$candidates.Add($file.FullName)
+		}
+	}
+
+	foreach ($candidate in $candidates) {
+		if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+			return (Resolve-Path -LiteralPath $candidate).Path
+		}
+	}
+
+	throw 'Tabby.exe was not found. Install Tabby with winget or Scoop, or add Tabby to PATH.'
+}
+
+# Exit if Tabby is already running.
+if (Get-Process Tabby -ErrorAction SilentlyContinue) {
+	exit 0
+}
+
+# Launch Tabby
+$tabby = Find-TabbyExecutable
+Start-Process -FilePath $tabby -WorkingDirectory (Split-Path -Parent $tabby) -PassThru | Out-Null
 
 # Wait for Tabby to launch, and then hide the window
-while ($tabbyMainWindowHandle -eq 0) {
+[IntPtr]$tabbyMainWindowHandle = [IntPtr]::Zero
 
-	# Declare an array to hold the handles of all of Tabby's windows
-	[array]$handles = (Get-Process Tabby).MainWindowHandle
+# Wait until a Tabby process exposes a main window.
+while ($tabbyMainWindowHandle -eq [IntPtr]::Zero) {
+	$tabbyProcess = Get-Process Tabby -ErrorAction SilentlyContinue |
+		Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
+		Select-Object -First 1
 
-	# After Tabby is launched, but before its main window opens, the $handles array will only contain zeroes.
-	# Once the main window opens, its handle will be the only non-zero value in the array.
-	# So, we keep a running sum of the values of the $handles array, and as soon as the sum is non-zero, we'll know
-	# that the main window has opened, and that our running sum will be its handle.
-	$tabbyMainWindowHandle += ($handles.ToInt32() | Measure-Object -Sum).Sum
+	if ($tabbyProcess) {
+		$tabbyMainWindowHandle = $tabbyProcess.MainWindowHandle
+	}
+
 	Start-Sleep -Milliseconds 500
-
 }
 
 # Call the Set-WindowState function to hide Tabby's main window
